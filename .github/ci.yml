@@ -1,0 +1,92 @@
+name: Laravel CI
+
+on:
+  push:
+    branches:
+      - main
+      - master
+      - develop
+      - stage
+      - feature/*
+      - bugfix/*
+  pull_request:
+    branches:
+      - main
+      - master
+      - develop
+      - stage
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  code-quality-and-tests:
+    name: Code Quality & Tests
+    runs-on: ubuntu-latest
+
+    strategy:
+      matrix:
+        php: [ '8.2', '8.3', '8.4' ]
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup PHP ${{ matrix.php }}
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: mbstring, xml, bcmath, intl, sqlite3, pdo_sqlite
+          coverage: none
+
+      - name: Determine test binary
+        id: test-bin
+        run: |
+          if [ -f vendor/bin/pest ]; then
+            echo "binary=vendor/bin/pest" >> $GITHUB_OUTPUT
+          else
+            echo "binary=vendor/bin/phpunit" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Cache Composer dependencies
+        uses: actions/cache@v4
+        with:
+          path: vendor
+          key: ${{ runner.os }}-composer-${{ hashFiles('**/composer.lock') }}
+          restore-keys: ${{ runner.os }}-composer-
+
+      - name: Install dependencies
+        run: composer install --prefer-dist --no-progress --no-suggest --optimize-autoloader
+
+      - name: Prepare Laravel environment
+        run: |
+          cp .env.example .env || cp .env.testing .env || touch .env
+          php artisan key:generate --ansi
+
+      - name: Run code style fixer (Pint)
+        run: |
+          if [ -f vendor/bin/pint ]; then
+            vendor/bin/pint --test || echo "✗ Code style issues found (Pint failed)"
+          else
+            echo "Pint not found → skipping style check"
+          fi
+
+      - name: Run static analysis (PHPStan / Larastan)
+        run: |
+          if [ -f vendor/bin/phpstan ]; then
+            vendor/bin/phpstan analyse --no-progress --error-format=github || echo "✗ PHPStan / Larastan found issues"
+          else
+            echo "PHPStan not found → skipping static analysis"
+          fi
+
+      - name: Run tests
+        run: |
+          ${{ steps.test-bin.outputs.binary }} --colors=always || exit 1
+
+      # Optional: coverage
+      # - name: Upload coverage
+      #   uses: codecov/codecov-action@v4
+      #   with:
+      #     token: ${{ secrets.CODECOV_TOKEN }}
+      #     files: ./coverage.xml
